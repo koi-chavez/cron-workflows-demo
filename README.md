@@ -1,36 +1,101 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Cron in preview/staging, via Vercel Workflows
 
-## Getting Started
+Vercel Cron Jobs only run in **production**. This project shows a clean pattern
+for getting the same recurring behavior in **preview and staging** deployments,
+using Vercel Workflows + `sleep()`.
 
-First, run the development server:
+The shape:
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+                    ┌────────────────────────────────────┐
+production:         │  vercel.json → /api/cron (cron)    │
+                    └────────────────────────────────────┘
+
+                    ┌────────────────────────────────────┐
+preview/staging:    │  Deploy webhook → /api/start-workflow
+                    │           ↓
+                    │  workflow → fetch /api/cron → sleep(1m) → repeat
+                    └────────────────────────────────────┘
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`/api/cron` is the same endpoint in both cases. The workflow doesn't replace
+your cron logic — it just calls it on a loop in environments where Vercel Cron
+can't.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Files
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| File | Purpose |
+| --- | --- |
+| `vercel.json` | Defines the real Vercel Cron Job (prod only) |
+| `app/api/cron/route.ts` | The scheduled work. Auth'd with `CRON_SECRET`. |
+| `workflows/cron.ts` | Workflow: `while (true) { fetch('/api/cron'); sleep('1m') }` |
+| `app/api/start-workflow/route.ts` | Boots the workflow once per deploy. No-ops in prod. |
+| `next.config.ts` | Wrapped with `withWorkflow()` |
 
-## Learn More
+## Setup
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+npm install
+npm run dev
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Set `CRON_SECRET` locally (and on Vercel) to a random string. Optional for the
+demo but matches how real cron jobs are secured:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+echo 'CRON_SECRET=your-secret-here' >> .env.local
+```
 
-## Deploy on Vercel
+Trigger it locally:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+curl -X POST http://localhost:3000/api/start-workflow
+# or open http://localhost:3000/api/start-workflow in a browser
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Inspect runs locally:
+
+```bash
+npx workflow web
+```
+
+## Deploying to Vercel
+
+1. Push this repo to GitHub and import it into Vercel.
+2. Add `CRON_SECRET` as an environment variable (Production, Preview, Development).
+3. **For production**, you're done — `vercel.json` declares the cron, which
+   runs on the schedule. Nothing else to do.
+4. **For previews**, set up a Vercel Webhook so the workflow auto-starts on
+   every deploy:
+   - Vercel dashboard → Team Settings → Webhooks → **Create**
+   - Event: **Deployment Succeeded**
+   - Scope: this project
+   - Endpoint URL: pick a stable URL (e.g. your staging domain or the
+     production URL of this project) →
+     `https://<your-domain>/api/start-workflow`
+   - `/api/start-workflow` reads the deployment URL from the webhook payload
+     and starts a workflow targeted at that specific preview deployment.
+
+> The webhook endpoint must be on a stable URL because preview URLs change per
+> commit. Pointing it at your prod deployment is fine — the route is env-aware
+> and figures out the right preview URL from the webhook payload before
+> kicking off the workflow.
+
+## Cleaning up
+
+Each preview deployment that gets a webhook starts its own workflow run that
+loops forever. To stop one, go to **Observability → Workflows** in the
+dashboard and cancel the run. Or just let it sit — `sleep()` is free while
+suspended.
+
+## What you'll see in the dashboard
+
+Open **Observability → Workflows** → click into the run. You'll see:
+
+- The `invokeCron` step executing (with the `fetch` call to `/api/cron`)
+- A `sleep` segment visualizing the 1-minute pause
+- The next `invokeCron` resuming automatically
+- The whole sequence repeating
+
+This is the live demo: same screen shows what a "cron" looks like running in
+an environment where Vercel Cron Jobs themselves can't run.

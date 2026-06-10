@@ -23,12 +23,22 @@ export async function cronWorkflow(baseUrl: string) {
 async function invokeCron(baseUrl: string) {
   "use step";
 
-  const url = `${baseUrl}/api/cron`;
   const cronSecret = process.env.CRON_SECRET;
+  const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
 
-  const res = await fetch(url, {
-    headers: cronSecret ? { Authorization: `Bearer ${cronSecret}` } : {},
-  });
+  const url = new URL(`${baseUrl}/api/cron`);
+  // Add the bypass query param so we get past Vercel Deployment Protection
+  // when calling a protected preview. Harmless if protection is off.
+  if (bypassSecret) {
+    url.searchParams.set("x-vercel-protection-bypass", bypassSecret);
+    url.searchParams.set("x-vercel-set-bypass-cookie", "true");
+  }
+
+  const headers: Record<string, string> = {};
+  if (cronSecret) headers.Authorization = `Bearer ${cronSecret}`;
+  if (bypassSecret) headers["x-vercel-protection-bypass"] = bypassSecret;
+
+  const res = await fetch(url, { headers });
 
   if (!res.ok) {
     // Steps retry automatically on thrown errors.
